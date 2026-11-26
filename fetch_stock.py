@@ -33,16 +33,58 @@ def init_db():
     conn.close()
 
 
+def shift_jalali_month(year: int, month: int, delta_months: int) -> tuple[int, int]:
+    total_months = (year * 12 + (month - 1)) + delta_months
+    new_year = total_months // 12
+    new_month = (total_months % 12) + 1
+    return new_year, new_month
+
+
+def get_period_ranges(today_j: jdatetime.date) -> dict[str, tuple[str, str]]:
+    today_str = today_j.strftime("%Y-%m-%d")
+
+    # این ماه: از اول ماه جاری تا امروز
+    cur_start = jdatetime.date(today_j.year, today_j.month, 1).strftime("%Y-%m-%d")
+
+    # ماه قبل
+    p1_y, p1_m = shift_jalali_month(today_j.year, today_j.month, -1)
+    p1_start = jdatetime.date(p1_y, p1_m, 1).strftime("%Y-%m-%d")
+    p1_end = cur_start
+
+    # دو ماه پیش
+    p2_y, p2_m = shift_jalali_month(today_j.year, today_j.month, -2)
+    p2_start = jdatetime.date(p2_y, p2_m, 1).strftime("%Y-%m-%d")
+    p2_end = p1_start
+
+    # سه ماه پیش
+    p3_y, p3_m = shift_jalali_month(today_j.year, today_j.month, -3)
+    p3_start = jdatetime.date(p3_y, p3_m, 1).strftime("%Y-%m-%d")
+    p3_end = p2_start
+
+    # امسال: از 01-01 سال جاری تا امروز
+    year_start = jdatetime.date(today_j.year, 1, 1).strftime("%Y-%m-%d")
+
+    return {
+        "این ماه": (cur_start, today_str),
+        "ماه قبل": (p1_start, p1_end),
+        "دو ماه پیش": (p2_start, p2_end),
+        "سه ماه پیش": (p3_start, p3_end),
+        "امسال": (year_start, today_str),
+    }
+
+
 class FastTSEPortfolioApp:
     def __init__(self, root):
         self.root = root
         self.root.title("پرتفوی سریع بورس ایران")
-        self.root.geometry("1260x780")
+        self.root.geometry("1320x820")
 
-        self.today_jalali = jdatetime.date.today().strftime("%Y-%m-%d")
+        self.today_j_date = jdatetime.date.today()
+        self.today_jalali = self.today_j_date.strftime("%Y-%m-%d")
         self.price_cache = self.load_disk_cache()
         self.is_busy = False
         self.latest_export_df = pd.DataFrame()
+        self.latest_report_data = None
 
         self.setup_ui()
         self.load_trades()
@@ -66,44 +108,77 @@ class FastTSEPortfolioApp:
             pass
 
     def setup_ui(self):
-        # فریم سمت راست: ثبت معامله و جدول
-        right_frame = ttk.Frame(self.root, padding=8)
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+        self.tab_portfolio = ttk.Frame(self.notebook)
+        self.tab_report = ttk.Frame(self.notebook)
+
+        self.notebook.add(self.tab_portfolio, text="پورتفوی")
+        self.notebook.add(self.tab_report, text="گزارش مالی")
+
+        self._build_portfolio_tab()
+        self._build_report_tab()
+
+    def _build_portfolio_tab(self):
+        # فریم سمت راست: ثبت معامله، پورتفوی فعلی و جدول معاملات
+        right_frame = ttk.Frame(self.tab_portfolio, padding=8)
         right_frame.pack(side=tk.RIGHT, fill=tk.Y)
 
         input_group = ttk.LabelFrame(right_frame, text="ثبت خرید / فروش", padding=8)
         input_group.pack(fill=tk.X, pady=4)
 
-        ttk.Label(input_group, text="نماد:").grid(row=0, column=1, sticky=tk.E, pady=3)
+        ttk.Label(input_group, text="نماد:").grid(row=0, column=1, sticky=tk.E, pady=2)
         self.entry_symbol = ttk.Entry(input_group, width=18, justify="right")
-        self.entry_symbol.grid(row=0, column=0, pady=3)
+        self.entry_symbol.grid(row=0, column=0, pady=2)
 
-        ttk.Label(input_group, text="نوع:").grid(row=1, column=1, sticky=tk.E, pady=3)
+        ttk.Label(input_group, text="نوع:").grid(row=1, column=1, sticky=tk.E, pady=2)
         self.combo_type = ttk.Combobox(input_group, values=["خرید", "فروش"], width=15, state="readonly", justify="right")
         self.combo_type.current(0)
-        self.combo_type.grid(row=1, column=0, pady=3)
+        self.combo_type.grid(row=1, column=0, pady=2)
 
-        ttk.Label(input_group, text="تعداد:").grid(row=2, column=1, sticky=tk.E, pady=3)
+        ttk.Label(input_group, text="تعداد:").grid(row=2, column=1, sticky=tk.E, pady=2)
         self.entry_qty = ttk.Entry(input_group, width=18)
-        self.entry_qty.grid(row=2, column=0, pady=3)
+        self.entry_qty.grid(row=2, column=0, pady=2)
 
-        ttk.Label(input_group, text="مبلغ کل (با کارمزد):").grid(row=3, column=1, sticky=tk.E, pady=3)
+        ttk.Label(input_group, text="مبلغ کل (با کارمزد):").grid(row=3, column=1, sticky=tk.E, pady=2)
         self.entry_total = ttk.Entry(input_group, width=18)
-        self.entry_total.grid(row=3, column=0, pady=3)
+        self.entry_total.grid(row=3, column=0, pady=2)
 
-        ttk.Label(input_group, text="تاریخ (YYYY-MM-DD):").grid(row=4, column=1, sticky=tk.E, pady=3)
+        ttk.Label(input_group, text="تاریخ (YYYY-MM-DD):").grid(row=4, column=1, sticky=tk.E, pady=2)
         self.entry_date = ttk.Entry(input_group, width=18)
         self.entry_date.insert(0, self.today_jalali)
-        self.entry_date.grid(row=4, column=0, pady=3)
+        self.entry_date.grid(row=4, column=0, pady=2)
 
         ttk.Button(input_group, text="ثبت معامله", command=self.add_trade).grid(
-            row=5, column=0, columnspan=2, pady=6, sticky=tk.EW
+            row=5, column=0, columnspan=2, pady=5, sticky=tk.EW
         )
+
+        # بخش پورتفوی در صفحه اصلی
+        holdings_group = ttk.LabelFrame(right_frame, text="پورتفوی (موجودی فعلی)", padding=4)
+        holdings_group.pack(fill=tk.X, pady=4)
+
+        h_cols = ("pnl", "mkt_val", "last_px", "avg_px", "qty", "symbol")
+        self.holdings_tree = ttk.Treeview(holdings_group, columns=h_cols, show="headings", height=6)
+        h_headers = {
+            "symbol": "نماد",
+            "qty": "تعداد",
+            "avg_px": "میانگین خرید",
+            "last_px": "آخرین قیمت",
+            "mkt_val": "ارزش بازار",
+            "pnl": "سود/زیان",
+        }
+        h_widths = [82, 72, 66, 62, 54, 48]
+        for col, w in zip(h_cols, h_widths):
+            self.holdings_tree.heading(col, text=h_headers[col])
+            self.holdings_tree.column(col, width=w, anchor=tk.CENTER)
+        self.holdings_tree.pack(fill=tk.X)
 
         list_group = ttk.LabelFrame(right_frame, text="معاملات ثبت‌شده", padding=4)
         list_group.pack(fill=tk.BOTH, expand=True, pady=4)
 
         cols = ("date", "unit", "total", "qty", "type", "symbol", "id")
-        self.tree = ttk.Treeview(list_group, columns=cols, show="headings", height=14)
+        self.tree = ttk.Treeview(list_group, columns=cols, show="headings", height=9)
         headers = {
             "id": "کد", "symbol": "نماد", "type": "نوع", "qty": "تعداد",
             "total": "مبلغ کل", "unit": "فی", "date": "تاریخ"
@@ -117,7 +192,7 @@ class FastTSEPortfolioApp:
         ttk.Button(list_group, text="حذف ردیف انتخابی", command=self.delete_trade).pack(fill=tk.X, pady=4)
 
         # فریم سمت چپ: کنترل‌ها، آمار ریالی و ۳ چارت
-        left_frame = ttk.Frame(self.root, padding=8)
+        left_frame = ttk.Frame(self.tab_portfolio, padding=8)
         left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         control_bar = ttk.LabelFrame(left_frame, text="بازه زمانی، نماد و خروجی", padding=6)
@@ -147,9 +222,11 @@ class FastTSEPortfolioApp:
         self.btn_export = ttk.Button(control_bar, text="خروجی کامل CSV", command=self.export_full_csv)
         self.btn_export.pack(side=tk.LEFT, padx=3)
 
-        # نوار وضعیت و آمارهای ریالی
         stats_frame = ttk.Frame(left_frame, padding=4)
         stats_frame.pack(fill=tk.X)
+
+        self.lbl_portfolio_value = ttk.Label(stats_frame, text="ارزش فعلی پورتفوی: 0 ریال", font=("Tahoma", 9, "bold"))
+        self.lbl_portfolio_value.pack(side=tk.RIGHT, padx=8)
 
         self.lbl_net_profit = ttk.Label(stats_frame, text="سود خالص کل تا امروز: 0 ریال", font=("Tahoma", 9, "bold"))
         self.lbl_net_profit.pack(side=tk.RIGHT, padx=8)
@@ -168,6 +245,64 @@ class FastTSEPortfolioApp:
 
         self.canvas = FigureCanvasTkAgg(self.fig, master=left_frame)
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+    def _build_report_tab(self):
+        container = ttk.Frame(self.tab_report, padding=12)
+        container.pack(fill=tk.BOTH, expand=True)
+
+        # کارت ارزش فعلی پورتفوی و کل سود/زیان
+        summary_frame = ttk.LabelFrame(container, text="خلاصه وضعیت پورتفوی", padding=10)
+        summary_frame.pack(fill=tk.X, pady=(0, 10))
+
+        self.rep_lbl_value = ttk.Label(
+            summary_frame, text="ارزش فعلی پورتفوی: 0 ریال", font=("Tahoma", 11, "bold")
+        )
+        self.rep_lbl_value.pack(side=tk.RIGHT, padx=16)
+
+        self.rep_lbl_total_pnl = ttk.Label(
+            summary_frame, text="سود/زیان خالص کل تا امروز: 0 ریال", font=("Tahoma", 11, "bold")
+        )
+        self.rep_lbl_total_pnl.pack(side=tk.RIGHT, padx=16)
+
+        # بخش اول: میزان درآمد / سود و زیان در بازه‌های زمانی
+        periods_frame = ttk.LabelFrame(
+            container, text="میزان درآمد (سود و زیان) در بازه‌های زمانی", padding=8
+        )
+        periods_frame.pack(fill=tk.X, pady=(0, 10))
+
+        p_cols = ("pnl", "end_d", "start_d", "period")
+        self.periods_tree = ttk.Treeview(periods_frame, columns=p_cols, show="headings", height=6)
+        p_headers = {
+            "period": "بازه زمانی",
+            "start_d": "شروع بازه",
+            "end_d": "پایان بازه",
+            "pnl": "میزان درآمد / سود و زیان (ریال)",
+        }
+        p_widths = [180, 140, 140, 140]
+        for col, w in zip(p_cols, p_widths):
+            self.periods_tree.heading(col, text=p_headers[col])
+            self.periods_tree.column(col, width=w, anchor=tk.CENTER)
+        self.periods_tree.pack(fill=tk.X)
+
+        # بخش دوم: میزان درآمد و ضرر از هر سهم
+        sym_frame = ttk.LabelFrame(container, text="میزان درآمد و ضرر به تفکیک هر سهم", padding=8)
+        sym_frame.pack(fill=tk.BOTH, expand=True)
+
+        s_cols = ("pnl", "mkt_val", "sell_sum", "buy_sum", "qty", "symbol")
+        self.sym_report_tree = ttk.Treeview(sym_frame, columns=s_cols, show="headings", height=10)
+        s_headers = {
+            "symbol": "نماد",
+            "qty": "موجودی فعلی",
+            "buy_sum": "مجموع خرید (ریال)",
+            "sell_sum": "مجموع فروش (ریال)",
+            "mkt_val": "ارزش بازار فعلی (ریال)",
+            "pnl": "سود / ضرر سهم (ریال)",
+        }
+        s_widths = [160, 150, 150, 140, 120, 110]
+        for col, w in zip(s_cols, s_widths):
+            self.sym_report_tree.heading(col, text=s_headers[col])
+            self.sym_report_tree.column(col, width=w, anchor=tk.CENTER)
+        self.sym_report_tree.pack(fill=tk.BOTH, expand=True)
 
     def add_trade(self):
         symbol = self.entry_symbol.get().strip()
@@ -283,6 +418,17 @@ class FastTSEPortfolioApp:
             daemon=True
         ).start()
 
+    @staticmethod
+    def _period_pnl_from_series(cum_series: pd.Series, start_d: str, end_d: str) -> float:
+        if cum_series.empty:
+            return 0.0
+        in_period = cum_series[(cum_series.index >= start_d) & (cum_series.index <= end_d)]
+        if in_period.empty:
+            return 0.0
+        before = cum_series[cum_series.index < start_d]
+        base_val = float(before.iloc[-1]) if not before.empty else 0.0
+        return float(in_period.iloc[-1]) - base_val
+
     def _compute_worker(self, start_date, end_date, selected_sym, force_download):
         try:
             conn = sqlite3.connect(DB_FILE)
@@ -291,10 +437,11 @@ class FastTSEPortfolioApp:
 
             if trades.empty:
                 self.latest_export_df = pd.DataFrame()
+                self.latest_report_data = None
                 self.root.after(0, lambda: self._finish_empty("هیچ معامله‌ای ثبت نشده است."))
                 return
 
-            all_symbols = trades["symbol"].unique().tolist()
+            all_symbols = sorted(trades["symbol"].unique().tolist())
             first_buy_trades = trades[trades["trade_type"] == "BUY"]
             first_trade_date = (
                 first_buy_trades["trade_date"].min()
@@ -313,6 +460,7 @@ class FastTSEPortfolioApp:
 
             if not all_dates_set:
                 self.latest_export_df = pd.DataFrame()
+                self.latest_report_data = None
                 self.root.after(0, lambda: self._finish_empty("دیتای قیمتی یافت نشد."))
                 return
 
@@ -339,6 +487,60 @@ class FastTSEPortfolioApp:
             market_val = (holdings_df * price_df.reindex(columns=all_symbols).fillna(0.0)).sum(axis=1)
             cum_net_profit = (sell_cum_rev + market_val) - buy_cum_cost
             daily_pnl = cum_net_profit.diff().fillna(cum_net_profit)
+
+            # محاسبه پورتفوی فعلی و سود/زیان هر سهم
+            last_holdings = holdings_df.iloc[-1]
+            last_prices = price_df.reindex(columns=all_symbols).ffill().iloc[-1].fillna(0.0)
+            current_portfolio_value = float((last_holdings * last_prices).sum())
+
+            holdings_rows = []
+            symbol_report_rows = []
+
+            for sym in all_symbols:
+                sym_trades = trades[trades["symbol"] == sym]
+                sym_buys = sym_trades[sym_trades["trade_type"] == "BUY"]
+                sym_sells = sym_trades[sym_trades["trade_type"] == "SELL"]
+
+                buy_qty = float(sym_buys["quantity"].sum()) if not sym_buys.empty else 0.0
+                buy_amt = float(sym_buys["total_amount"].sum()) if not sym_buys.empty else 0.0
+                sell_amt = float(sym_sells["total_amount"].sum()) if not sym_sells.empty else 0.0
+
+                cur_qty = float(last_holdings.get(sym, 0.0))
+                cur_px = float(last_prices.get(sym, 0.0))
+                cur_mkt_val = cur_qty * cur_px
+                sym_pnl = (sell_amt + cur_mkt_val) - buy_amt
+                avg_buy_px = (buy_amt / buy_qty) if buy_qty > 0 else 0.0
+
+                symbol_report_rows.append({
+                    "symbol": sym,
+                    "qty": cur_qty,
+                    "buy_sum": buy_amt,
+                    "sell_sum": sell_amt,
+                    "mkt_val": cur_mkt_val,
+                    "pnl": sym_pnl,
+                })
+
+                if cur_qty > 0:
+                    holdings_rows.append({
+                        "symbol": sym,
+                        "qty": cur_qty,
+                        "avg_px": avg_buy_px,
+                        "last_px": cur_px,
+                        "mkt_val": cur_mkt_val,
+                        "pnl": sym_pnl,
+                    })
+
+            # گزارش دوره‌های زمانی
+            period_defs = get_period_ranges(self.today_j_date)
+            period_report_rows = []
+            for label, (p_start, p_end) in period_defs.items():
+                p_pnl = self._period_pnl_from_series(cum_net_profit, p_start, p_end)
+                period_report_rows.append({
+                    "period": label,
+                    "start_date": p_start,
+                    "end_date": p_end,
+                    "pnl": p_pnl,
+                })
 
             # آماده‌سازی دیتافریم خروجی کامل از بازه اولین خرید تا امروز
             export_mask = cum_net_profit.index >= first_trade_date
@@ -412,10 +614,15 @@ class FastTSEPortfolioApp:
                 "period_dates": period_dates,
                 "period_daily": period_daily,
                 "period_curve": period_curve,
+                "current_portfolio_value": current_portfolio_value,
                 "net_profit_today": net_profit_today,
                 "period_net_change": period_net_change,
                 "last_day_pnl": last_day_pnl,
+                "holdings_rows": holdings_rows,
+                "period_report_rows": period_report_rows,
+                "symbol_report_rows": symbol_report_rows,
             }
+            self.latest_report_data = payload
             self.root.after(0, lambda: self._render_charts(payload))
 
         except Exception as e:
@@ -442,7 +649,16 @@ class FastTSEPortfolioApp:
         except Exception as e:
             messagebox.showerror("خطا در ذخیره فایل", str(e))
 
+    def _clear_report_tables(self):
+        for tree in (self.holdings_tree, self.periods_tree, self.sym_report_tree):
+            for row in tree.get_children():
+                tree.delete(row)
+
     def _finish_empty(self, msg):
+        self._clear_report_tables()
+        self.lbl_portfolio_value.config(text="ارزش فعلی پورتفوی: 0 ریال")
+        self.rep_lbl_value.config(text="ارزش فعلی پورتفوی: 0 ریال")
+        self.rep_lbl_total_pnl.config(text="سود/زیان خالص کل تا امروز: 0 ریال")
         self.lbl_status.config(text=msg)
         self.is_busy = False
         self.btn_calc.config(state=tk.NORMAL)
@@ -489,10 +705,48 @@ class FastTSEPortfolioApp:
             self.ax3.xaxis.set_major_locator(plt.MaxNLocator(10))
             self.ax3.grid(True, linestyle="--", alpha=0.4)
 
-        self.lbl_net_profit.config(text=f"سود خالص کل تا امروز: {p['net_profit_today']:,.0f} ریال")
+        port_val = p["current_portfolio_value"]
+        net_prof = p["net_profit_today"]
+
+        self.lbl_portfolio_value.config(text=f"ارزش فعلی پورتفوی: {port_val:,.0f} ریال")
+        self.lbl_net_profit.config(text=f"سود خالص کل تا امروز: {net_prof:,.0f} ریال")
         self.lbl_period_profit.config(text=f"سود/زیان بازه انتخابی: {p['period_net_change']:,.0f} ریال")
         self.lbl_today_profit.config(text=f"سود/زیان آخرین روز: {p['last_day_pnl']:,.0f} ریال")
         self.lbl_status.config(text="بروز شد")
+
+        # بروزرسانی تب گزارش مالی و جدول پورتفوی
+        self.rep_lbl_value.config(text=f"ارزش فعلی پورتفوی: {port_val:,.0f} ریال")
+        self.rep_lbl_total_pnl.config(text=f"سود/زیان خالص کل تا امروز: {net_prof:,.0f} ریال")
+
+        self._clear_report_tables()
+
+        for h in p["holdings_rows"]:
+            self.holdings_tree.insert("", tk.END, values=(
+                f"{h['pnl']:,.0f}",
+                f"{h['mkt_val']:,.0f}",
+                f"{h['last_px']:,.0f}",
+                f"{h['avg_px']:,.0f}",
+                f"{h['qty']:,.0f}",
+                h["symbol"],
+            ))
+
+        for pr in p["period_report_rows"]:
+            self.periods_tree.insert("", tk.END, values=(
+                f"{pr['pnl']:,.0f}",
+                pr["end_date"],
+                pr["start_date"],
+                pr["period"],
+            ))
+
+        for sr in p["symbol_report_rows"]:
+            self.sym_report_tree.insert("", tk.END, values=(
+                f"{sr['pnl']:,.0f}",
+                f"{sr['mkt_val']:,.0f}",
+                f"{sr['sell_sum']:,.0f}",
+                f"{sr['buy_sum']:,.0f}",
+                f"{sr['qty']:,.0f}",
+                sr["symbol"],
+            ))
 
         self.fig.tight_layout(pad=1.8)
         self.canvas.draw()
