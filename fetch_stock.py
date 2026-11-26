@@ -801,23 +801,24 @@ class FastTSEPortfolioApp:
         except Exception as e:
             self.root.after(0, lambda: self._finish_empty(f"خطا: {e}"))
 
-    # ================= محاسبه نوسان‌پذیری تک‌دارایی و چنددارایی =================
+    # ================= محاسبه نوسان‌پذیری تک‌دارایی و چنددارایی بر اساس پورتفوی =================
     def _calc_volatility_metrics(self, primary_sym: str, s1: pd.Series, start_d: str, end_d: str) -> dict:
         ret1 = s1.pct_change().dropna() * 100.0
         single_daily_vol = float(ret1.std(ddof=1)) if len(ret1) > 1 else 0.0
         single_annual_vol = single_daily_vol * np.sqrt(TRADING_DAYS_PER_YEAR)
 
-        candidate_syms = list(self.ana_sym1["values"]) if self.ana_sym1["values"] else []
-        if primary_sym not in candidate_syms:
-            candidate_syms.append(primary_sym)
+        portfolio_syms = [
+            sym for sym, qty in self.current_holdings_qty.items()
+            if qty > 0 and sym.strip()
+        ]
 
         price_map = {}
-        last_px_map = {}
-        for sym in candidate_syms:
+        mkt_val_map = {}
+        for sym in portfolio_syms:
             ser = s1 if sym == primary_sym else self.get_symbol_series(sym, start_d, end_d, force_download=False)
             if not ser.empty and len(ser) >= 2:
                 price_map[sym] = ser
-                last_px_map[sym] = float(ser.iloc[-1])
+                mkt_val_map[sym] = float(self.current_holdings_qty[sym]) * float(ser.iloc[-1])
 
         per_asset_annual_vol = {}
         for sym, ser in price_map.items():
@@ -826,32 +827,24 @@ class FastTSEPortfolioApp:
 
         multi_daily_vol = single_daily_vol
         multi_annual_vol = single_annual_vol
-        weight_mode = "تک‌نماد"
+        weight_mode = "پورتفوی خالی / تک‌نماد"
 
         if len(price_map) >= 2:
             multi_px_df = pd.DataFrame(price_map).sort_index().ffill()
             multi_ret_df = multi_px_df.pct_change().dropna(how="all") * 100.0
             valid_cols = [c for c in multi_ret_df.columns if multi_ret_df[c].dropna().shape[0] >= 2]
             if len(valid_cols) >= 2:
-                ret_mat = multi_ret_df[valid_cols].fillna(0.0)
-                cov_mat = ret_mat.cov(ddof=1).values  # ماتریس کوواریانس بازده روزانه (%)
-
-                # وزن‌دهی بر اساس ارزش بازار فعلی؛ در صورت صفر بودن موجودی، وزن مساوی
-                mkt_weights = np.array([
-                    max(0.0, self.current_holdings_qty.get(c, 0.0)) * last_px_map.get(c, 0.0)
-                    for c in valid_cols
-                ], dtype=float)
-                if mkt_weights.sum() > 0:
-                    w = mkt_weights / mkt_weights.sum()
-                    weight_mode = "وزن ارزش بازار"
-                else:
-                    w = np.full(len(valid_cols), 1.0 / len(valid_cols), dtype=float)
-                    weight_mode = "وزن مساوی"
-
-                port_var_daily = float(w.T @ cov_mat @ w)
-                multi_daily_vol = float(np.sqrt(max(0.0, port_var_daily)))
-                multi_annual_vol = multi_daily_vol * np.sqrt(TRADING_DAYS_PER_YEAR)
-                per_asset_annual_vol = {c: per_asset_annual_vol.get(c, 0.0) for c in valid_cols}
+                ret_mat = multi_ret_df[valid_cols].dropna()
+                if len(ret_mat) >= 2:
+                    cov_mat = ret_mat.cov(ddof=1).values
+                    vals = np.array([max(0.0, mkt_val_map.get(c, 0.0)) for c in valid_cols], dtype=float)
+                    if vals.sum() > 0:
+                        w = vals / vals.sum()
+                        weight_mode = "وزن ارزش بازار پورتفوی"
+                        port_var_daily = float(w.T @ cov_mat @ w)
+                        multi_daily_vol = float(np.sqrt(max(0.0, port_var_daily)))
+                        multi_annual_vol = multi_daily_vol * np.sqrt(TRADING_DAYS_PER_YEAR)
+                        per_asset_annual_vol = {c: per_asset_annual_vol.get(c, 0.0) for c in valid_cols}
 
         return {
             "single_daily_vol": single_daily_vol,
